@@ -1,4 +1,4 @@
-# project-liceum
+# Heating-load-prediction-project
 
 
 Название: прогноз тепловой нагрузки здания по архитектурным параметрам.
