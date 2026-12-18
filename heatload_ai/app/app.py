@@ -1,4 +1,7 @@
+import math
+
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import numpy as np
 from pathlib import Path
@@ -20,6 +23,206 @@ def load_heating_model():
     if model_features is None:
         raise ValueError("В файле модели не найдены имена признаков X1–X8.")
     return booster
+
+ORIENTATION_LABELS = {
+    2: "Север (код 2)",
+    3: "Восток (код 3)",
+    4: "Юг (код 4)",
+    5: "Запад (код 5)",
+}
+DISTRIBUTION_LABELS = {
+    0: "Нет остекления / равномерно 0% (код 0)",
+    1: "Равномерно по 25% на каждую сторону (код 1)",
+    2: "Север 55%, остальные по 15% (код 2)",
+    3: "Восток 55%, остальные по 15% (код 3)",
+    4: "Юг 55%, остальные по 15% (код 4)",
+    5: "Запад 55%, остальные по 15% (код 5)",
+}
+GEOMETRY_DESCRIPTIONS = {
+    "Геометрия 1": "Наиболее компактная форма, высота 7.0 м",
+    "Геометрия 2": "Компактная форма, высота 7.0 м",
+    "Геометрия 3": "Компактная форма, высота 7.0 м",
+    "Геометрия 4": "Средняя компактность, высота 7.0 м",
+    "Геометрия 5": "Средняя компактность, высота 7.0 м",
+    "Геометрия 6": "Менее компактная, высота 7.0 м",
+    "Геометрия 7": "Менее компактная (низкая), высота 3.5 м",
+    "Геометрия 8": "Умеренно вытянутая, высота 3.5 м",
+    "Геометрия 9": "Вытянутая, высота 3.5 м",
+    "Геометрия 10": "Вытянутая, высота 3.5 м",
+    "Геометрия 11": "Сильно вытянутая, высота 3.5 м",
+    "Геометрия 12": "Наиболее вытянутая, высота 3.5 м",
+}
+FEATURE_META = {
+    "X1": ("Относительная компактность", "безразм.", "Насколько компактна форма здания (чем выше, тем компактнее)."),
+    "X2": ("Площадь ограждающих поверхностей", "м²", "Суммарная площадь наружных поверхностей здания."),
+    "X3": ("Площадь стен", "м²", "Площадь наружных стен."),
+    "X4": ("Площадь крыши", "м²", "Площадь крыши (в этом датасете равна площади пола)."),
+    "X5": ("Общая высота", "м", "Высота здания: 3.5 м или 7.0 м."),
+    "X6": ("Ориентация", "код категории", "Категориальный код ориентации из датасета (2–5)."),
+    "X7": ("Доля остекления", "доля 0–1", "Отношение площади остекления к площади пола (в этом датасете площадь пола равна X4)."),
+    "X8": ("Распределение остекления", "код категории", "Категориальный код распределения окон по сторонам (0–5)."),
+}
+
+# SVG is rendered through components.html (its own iframe), so the drawing
+# styles are self-contained here instead of relying on the main app stylesheet.
+DRAWING_CSS = """
+<style>
+:root { --font-body: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; }
+html, body { margin:0; padding:0; background:transparent; font-family:var(--font-body); color:#252B29; }
+.surface.technical-preview { background:#FFFFFF !important; border:1px solid #D9DED9 !important; border-radius:17px; }
+.metric-label { color:#7A837C; font-size:11px; text-transform:uppercase; letter-spacing:.12em; font-weight:700; }
+.drawing-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:8px; }
+.drawing-note { color:#7B8580; font-size:10px; letter-spacing:.12em; font-weight:600; }
+.architectural-svg { display:block; overflow:visible; }
+.architectural-svg .building-outline { fill:#F7F8F5; stroke:#334E48; stroke-width:2; vector-effect:non-scaling-stroke; transition:x .38s ease, y .38s ease, width .38s ease, height .38s ease; }
+.architectural-svg .edge-line { stroke:#334E48; stroke-width:2.2; fill:none; vector-effect:non-scaling-stroke; }
+.architectural-svg .ground-line { stroke:#9AA69F; stroke-width:1; vector-effect:non-scaling-stroke; }
+.architectural-svg .drawing-window { fill:#DCE8E4; stroke:#334E48; stroke-width:1.6; vector-effect:non-scaling-stroke; animation:paneIn .38s ease both; }
+@keyframes paneIn { from { opacity:0; } to { opacity:1; } }
+.architectural-svg .dimension-line { stroke:#68766E; stroke-width:1; fill:none; vector-effect:non-scaling-stroke; }
+.architectural-svg .dimension-tick { stroke:#68766E; stroke-width:1; vector-effect:non-scaling-stroke; }
+.architectural-svg .dimension-text { fill:#59665F; font-size:11px; font-family:var(--font-body); }
+.architectural-svg .view-caption { fill:#59665F; font-size:10px; font-family:var(--font-body); letter-spacing:.09em; font-weight:600; }
+.drawing-meta { display:flex; flex-wrap:wrap; gap:8px; margin-top:4px; }
+.drawing-meta span { font-family:var(--font-body); padding:5px 9px; border:1px solid #E1E6E1; background:#F8FAF8; color:#52645B; font-size:11px; white-space:normal; overflow-wrap:anywhere; max-width:100%; }
+.small-projection .architectural-svg { margin-top:8px; }
+.small-muted { font-family:var(--font-body); font-size:12px; color:#89918A; line-height:1.5; white-space:normal; overflow-wrap:anywhere; }
+@media (max-width:700px) { .drawing-meta { gap:5px; } .drawing-meta span { font-size:10px; padding:4px 7px; } }
+</style>
+"""
+
+def orientation_name(code):
+    return ORIENTATION_LABELS.get(int(code), f"Код {int(code)}")
+
+def distribution_name(code):
+    return DISTRIBUTION_LABELS.get(int(code), f"Код {int(code)}")
+
+def geometry_name(name):
+    desc = GEOMETRY_DESCRIPTIONS.get(name, "")
+    return f"{name} — {desc}" if desc else name
+
+def building_dimensions(roof_area, wall_area, height_m):
+    """Габариты здания в метрах, вычисленные из X3, X4 и X5 датасета.
+
+    Для прямоугольного плана X4 = L·W (площадь крыши/пола),
+    а X3 = 2(L+W)·H (площадь стен). Отсюда L+W = X3/(2H) и L,W — корни
+    уравнения t² − (L+W)t + X4 = 0. У части синтетических конфигураций
+    X3 и X4 несовместимы с прямоугольником: тогда план принимается
+    квадратным с точной площадью X4, и это помечается отдельно.
+    """
+    h = max(float(height_m), 0.1)
+    area = max(float(roof_area), 0.1)
+    sum_sides = float(wall_area) / (2 * h)
+    if sum_sides < 2 * math.sqrt(area) - 1e-6:
+        side = math.sqrt(area)
+        return side, side, h, True
+    root = math.sqrt(max(0.0, sum_sides * sum_sides - 4 * area))
+    return (sum_sides + root) / 2, (sum_sides - root) / 2, h, False
+
+def fmt_m(value):
+    return f"{float(value):.1f}".replace(".", ",")
+
+def svg_tween(prev, key, current, attrs, dur=".38s"):
+    """Плавный переход от прошлого кадра к новому.
+
+    components.html пересоздаёт iframe при каждом rerun, поэтому обычные CSS
+    transition здесь не срабатывают. SMIL-анимация стартует при загрузке
+    нового кадра и чтёт сохранённые в session_state прошлые координаты.
+    """
+    if not prev or key not in prev:
+        return ""
+    old = prev[key]
+    parts = []
+    for attr in attrs:
+        if attr not in old or attr not in current:
+            continue
+        try:
+            a, b = float(old[attr]), float(current[attr])
+        except (TypeError, ValueError):
+            continue
+        if abs(a - b) < 0.05:
+            continue
+        parts.append(
+            f'<animate attributeName="{attr}" from="{a:.1f}" to="{b:.1f}" '
+            f'dur="{dur}" fill="freeze" calcMode="spline" '
+            'keyTimes="0;1" keySplines=".2 .75 .25 1"/>'
+        )
+    return "".join(parts)
+
+def animated_rect(prev, key, x, y, w, h, css_class="building-outline"):
+    current = {"x": x, "y": y, "width": w, "height": h}
+    anim = svg_tween(prev, key, current, ("x", "y", "width", "height"))
+    return (
+        f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+        f'class="{css_class}">{anim}</rect>'
+    )
+
+def animated_line(prev, key, x1, y1, x2, y2, css_class):
+    current = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+    anim = svg_tween(prev, key, current, ("x1", "y1", "x2", "y2"))
+    return (
+        f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+        f'class="{css_class}">{anim}</line>'
+    )
+
+def format_feature_value(key, value):
+    if key == "X6":
+        return orientation_name(value)
+    if key == "X8":
+        return distribution_name(value)
+    if key == "X7":
+        return f"{float(value):.2f}".replace(".", ",")
+    if key in ("X1",):
+        return f"{float(value):.2f}".replace(".", ",")
+    if key in ("X2", "X3", "X5"):
+        v = float(value)
+        return (f"{v:.1f}" if v % 1 else f"{int(v)}").replace(".", ",")
+    if key in ("X4",):
+        v = float(value)
+        return (f"{v:.2f}" if v % 1 else f"{int(v)}").replace(".", ",")
+    return value
+
+def display_config_df(df):
+    out = df.copy()
+    rename = {}
+    for k in FEATURES:
+        label, unit, _ = FEATURE_META[k]
+        rename[k] = f"{k} — {label} ({unit})"
+    for k in FEATURES:
+        if k in out.columns:
+            if k in ("X6", "X8"):
+                out[rename[k]] = out[k].map(lambda v, key=k: format_feature_value(key, v))
+            else:
+                # errors="ignore" удалён в pandas 3: пробуем привести к числу,
+                # а если ячейки строковые — оставляем исходные значения.
+                converted = pd.to_numeric(out[k], errors="coerce")
+                if converted.notna().equals(out[k].notna()):
+                    out[rename[k]] = converted
+                else:
+                    out[rename[k]] = out[k]
+    cols = [c for c in ["Ранг", "Геометрия"] if c in out.columns] + [rename[k] for k in FEATURES if k in out.columns]
+    extra = [c for c in out.columns if c not in cols and c not in FEATURES]
+    # avoid duplicates while preserving order
+    seen = set()
+    ordered = []
+    for c in cols + extra:
+        if c not in seen:
+            ordered.append(c); seen.add(c)
+    return out[ordered]
+
+def vertical_config_df(building):
+    rows = []
+    if "Геометрия" in building:
+        desc = GEOMETRY_DESCRIPTIONS.get(building["Геометрия"], "")
+        rows.append({"Параметр": "Геометрия", "Значение": building["Геометрия"], "Описание / единица": desc or "Выбранная геометрия из 12 вариантов датасета"})
+    for k in FEATURES:
+        label, unit, desc = FEATURE_META[k]
+        rows.append({
+            "Параметр": f"{k} — {label}",
+            "Значение": format_feature_value(k, building[k]),
+            "Описание / единица": f"{desc} Единица: {unit}.",
+        })
+    return pd.DataFrame(rows)
 
 GEOMETRIES = [
     {"name":"Геометрия 1", "X1":0.98,"X2":514.5,"X3":294.0,"X4":110.25,"X5":7.0},
@@ -58,50 +261,62 @@ st.markdown("""
   --accent-dark: #365D53;
   --accent-soft: #E8F0EC;
   --warm: #C58B62;
+  --font-body: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+  --font-display: 'Manrope', 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
 }
 html, body, [class*="css"] {
-  font-family: 'DM Sans', sans-serif;
+  font-family: var(--font-body);
   color: var(--ink);
 }
 .stApp { background: var(--paper); }
 
-/* Keep Streamlit's native header and sidebar controls available.
-   Do not hide stToolbar: Streamlit places the collapsed-sidebar control there. */
+/* После скрытия кнопки Deploy нативная шапка Streamlit остаётся пустой —
+   сворачиваем её в ноль. Кнопку раскрытия сайдбара оставляем плавающей. */
 header[data-testid="stHeader"] {
-  background: rgba(247, 246, 242, 0.92) !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  overflow: visible !important;
   z-index: 1000 !important;
 }
+header[data-testid="stHeader"] > div { height: 0 !important; padding: 0 !important; }
 [data-testid="stSidebarCollapsedControl"],
 [data-testid="collapsedControl"] {
-  display: flex !important;
-  visibility: visible !important;
-  opacity: 1 !important;
-  pointer-events: auto !important;
+  position: fixed !important;
+  top: 10px !important;
+  left: 10px !important;
+  z-index: 1001 !important;
 }
 [data-testid="stSidebarCollapsedControl"] button,
 [data-testid="collapsedControl"] button {
-  visibility: visible !important;
-  opacity: 1 !important;
-  pointer-events: auto !important;
   background: #FFFFFF !important;
   color: #365D53 !important;
   border: 1px solid #D8E1D9 !important;
   border-radius: 10px !important;
   box-shadow: 0 3px 12px rgba(37,43,41,.08) !important;
 }
-/* Hide only the legacy menu/decoration/footer, never the toolbar or header. */
+/* Hide only the legacy menu/decoration/footer, never the toolbar. */
 #MainMenu, [data-testid="stDecoration"], footer {
   visibility: hidden !important;
   height: 0 !important;
 }
-.block-container { padding-top: 1.35rem !important; padding-bottom: 2.5rem; max-width: 1240px; }
+/* Встроенная кнопка Deploy в шапке Streamlit — убираем её из вида. */
+[data-testid="stAppDeployButton"], .stAppDeployButton {
+  display: none !important;
+  visibility: hidden !important;
+}
+.block-container { padding-top: .85rem !important; padding-bottom: 2.5rem; max-width: 1240px; }
 [data-testid="stAppViewContainer"] .main .block-container { position:relative; z-index:1; }
-header[data-testid="stHeader"] { height:2.8rem !important; background:rgba(247,246,242,.96) !important; backdrop-filter:blur(14px); }
 [data-testid="stAppViewContainer"] .main { padding-top:0 !important; }
 @keyframes pageEnter { from {opacity:0; transform:translateY(9px)} to {opacity:1; transform:translateY(0)} }
 .main .block-container { animation:pageEnter .48s cubic-bezier(.2,.7,.25,1) both; }
 h1, h2, h3, .display-title {
-  font-family: 'Manrope', sans-serif !important;
+  font-family: var(--font-display) !important;
   letter-spacing: -0.045em !important;
   color: var(--ink) !important;
 }
@@ -120,9 +335,9 @@ p, li, label, .stCaption { color: var(--muted); }
 .brand-mark {
   width:48px; height:48px; border-radius:12px; background:var(--accent);
   display:flex; align-items:center; justify-content:center; color:white;
-  font-family:'Manrope'; font-size:21px; font-weight:800;
+  font-family:var(--font-display); font-size:21px; font-weight:800;
 }
-.brand-name { font-family:'Manrope'; font-size:17px; font-weight:800; letter-spacing:-.04em; color:var(--ink); }
+.brand-name { font-family:var(--font-display); font-size:17px; font-weight:800; letter-spacing:-.04em; color:var(--ink); }
 .brand-sub { font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); margin-top:1px; }
 .nav-label { font-size:10px; text-transform:uppercase; letter-spacing:.15em; font-weight:700; color:#89918A; margin: 0 0 .65rem .5rem; }
 div[role="radiogroup"] { gap: 5px; }
@@ -152,58 +367,77 @@ div[role="radiogroup"] label p { font-weight:600; color:inherit !important; }
 }
 .surface:hover { transform:translateY(-2px); box-shadow:0 10px 28px rgba(35,47,40,.055); border-color:#D7DFD7; }
 .metric-label { color:#7A837C; font-size:11px; text-transform:uppercase; letter-spacing:.12em; font-weight:700; }
-.metric-value { font-family:'Manrope'; font-size:29px; font-weight:800; letter-spacing:-.05em; color:var(--ink); margin-top:7px; }
+.metric-value { font-family:var(--font-display); font-size:29px; font-weight:800; letter-spacing:-.05em; color:var(--ink); margin-top:7px; }
 .metric-foot { color:#8A928B; font-size:12px; margin-top:4px; }
 .info-strip {
   border-left:3px solid var(--accent); background:#EDF3EF; padding:13px 16px;
-  border-radius:0 10px 10px 0; color:#52665C; font-size:13px; line-height:1.6;
+  border-radius:0 10px 10px 0; font-family:var(--font-body); color:#52665C; font-size:13px; line-height:1.6;
 }
-.section-kicker { font-family:'Manrope'; color:var(--accent-dark); font-size:13px; font-weight:800; letter-spacing:.02em; }
+.section-kicker { font-family:var(--font-display); color:var(--accent-dark); font-size:13px; font-weight:800; letter-spacing:.02em; }
 .param-code { font-size:10px; color:#89918A; letter-spacing:.12em; text-transform:uppercase; font-weight:700; }
-.param-title { font-family:'Manrope'; font-size:16px; color:var(--ink); font-weight:800; margin:4px 0 6px; }
+.param-title { font-family:var(--font-display); font-size:16px; color:var(--ink); font-weight:800; margin:4px 0 6px; }
 .param-desc { font-size:13px; line-height:1.6; color:#737B75; }
-.stButton > button {
+.stButton > button,
+.stFormSubmitButton > button,
+[data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-secondary"] {
   border-radius:10px; border:1px solid #294F46; background:#365D53; color:#FFFFFF !important;
   -webkit-text-fill-color:#FFFFFF !important; padding:.62rem 1rem; font-weight:750;
-  transition:background .38s ease, color .38s ease, border-color .38s ease, box-shadow .45s ease, transform .38s cubic-bezier(.2,.75,.25,1), filter .38s ease;
+  transition:background .35s ease, color .35s ease, border-color .35s ease, box-shadow .35s ease, transform .28s cubic-bezier(.2,.75,.25,1), filter .35s ease;
 }
-.stButton > button *, .stButton > button p, .stButton > button span, .stButton > button div {
+.stButton > button *, .stButton > button p, .stButton > button span, .stButton > button div,
+.stFormSubmitButton > button *, .stFormSubmitButton > button p, .stFormSubmitButton > button span, .stFormSubmitButton > button div,
+[data-testid="stBaseButton-primary"] *, [data-testid="stBaseButton-secondary"] * {
   color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; opacity:1 !important;
 }
-.stButton > button:hover { background:#23483F; border-color:#23483F; transform:translateY(-1px); box-shadow:0 5px 14px rgba(35,72,63,.24); color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; }
-.stButton > button:focus, .stButton > button:active { color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; box-shadow:0 0 0 3px rgba(82,121,111,.22); }
-.stButton > button:disabled { color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; opacity:.72; }
+.stButton > button:hover, .stFormSubmitButton > button:hover,
+[data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-secondary"]:hover {
+  background:#2A564A; border-color:#23483F; transform:translateY(-2px); box-shadow:0 8px 20px rgba(35,72,63,.22); color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; filter:brightness(1.03);
+}
+.stButton > button:active, .stFormSubmitButton > button:active { transform:translateY(0px); box-shadow:0 3px 8px rgba(35,72,63,.18); transition-duration:.12s; }
+.stButton > button:focus, .stButton > button:focus-visible,
+.stFormSubmitButton > button:focus, .stFormSubmitButton > button:focus-visible {
+  color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; box-shadow:0 0 0 3px rgba(82,121,111,.24); outline:none;
+}
+.stButton > button:disabled, .stFormSubmitButton > button:disabled { color:#F3F7F5 !important; -webkit-text-fill-color:#F3F7F5 !important; opacity:.72; }
 .stTextInput input, .stNumberInput input, .stSelectbox [data-baseweb="select"] {
   border-radius:9px !important; background:white !important;
 }
 [data-testid="stForm"] { border:1px solid var(--line); border-radius:16px; padding:20px; background:white; }
 div[data-testid="stAlert"] { border-radius:12px; }
 .stDataFrame { border:1px solid var(--line); border-radius:12px; overflow:hidden; }
-.small-muted { font-size:12px; color:#89918A; }
+.small-muted { font-family:var(--font-body); font-size:12px; color:#89918A; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition:none !important; animation:none !important; }
 }
-/* Prediction control: cold idle glow, live warm calculation, subdued completed state. */
-.st-key-predict_btn button {
+/* Prediction control: cold idle glow, live warm calculation, subdued completed state.
+   Selectors are html-prefixed with data-testid so text color wins over Streamlit's
+   emotion CSS while the original visual design stays untouched. */
+html body [data-testid="stElementContainer"].st-key-predict_btn button {
   border: 1px solid #8CCFE4 !important;
   background: linear-gradient(110deg,#DDF7FF,#BDEAF8 48%,#EAFBFF) !important;
-  color: #FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important;
+  color: #183F4D !important; -webkit-text-fill-color:#183F4D !important;
   box-shadow: 0 0 10px rgba(89,199,232,.48), inset 0 0 14px rgba(255,255,255,.92) !important;
   animation: frostPulse 2.8s ease-in-out infinite;
 }
-.st-key-predict_btn button:hover, .st-key-predict_btn button * { color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; }
-.st-key-predict_btn.calculating button {
+html body [data-testid="stElementContainer"].st-key-predict_btn button:hover,
+html body [data-testid="stElementContainer"].st-key-predict_btn button * {
+  color: #183F4D !important; -webkit-text-fill-color:#183F4D !important;
+}
+html body [data-testid="stElementContainer"].st-key-predict_btn.calculating button {
   background: linear-gradient(110deg,#F7B36A,#E9782F,#FFD08C) !important;
-  border-color:#E98A43 !important; color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important;
+  border-color:#E98A43 !important; color:#FFF8F2 !important; -webkit-text-fill-color:#FFF8F2 !important;
   box-shadow: 0 0 17px rgba(238,126,47,.78), inset 0 0 13px rgba(255,223,174,.7) !important;
   animation: emberFlow 1.05s linear infinite;
 }
-.st-key-predict_btn.completed button {
+html body [data-testid="stElementContainer"].st-key-predict_btn.calculating button * { color:#FFF8F2 !important; -webkit-text-fill-color:#FFF8F2 !important; }
+html body [data-testid="stElementContainer"].st-key-predict_btn.completed button {
   background: linear-gradient(110deg,#E7A15E,#D97A36) !important;
-  border-color:#D17A3C !important; color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important;
+  border-color:#D17A3C !important; color:#FFF8F2 !important; -webkit-text-fill-color:#FFF8F2 !important;
   box-shadow: 0 0 8px rgba(224,126,54,.36), inset 0 0 8px rgba(255,218,176,.42) !important;
   animation: none;
 }
+html body [data-testid="stElementContainer"].st-key-predict_btn.completed button * { color:#FFF8F2 !important; -webkit-text-fill-color:#FFF8F2 !important; }
 @keyframes frostPulse { 0%,100% {box-shadow:0 0 8px rgba(89,199,232,.35),inset 0 0 12px rgba(255,255,255,.9)} 50% {box-shadow:0 0 18px rgba(89,199,232,.72),inset 0 0 17px rgba(255,255,255,1)} }
 @keyframes emberFlow { 0% {filter:hue-rotate(-8deg);box-shadow:0 0 10px rgba(238,126,47,.55)} 50% {filter:hue-rotate(8deg);box-shadow:0 0 22px rgba(255,159,67,.95)} 100% {filter:hue-rotate(-8deg);box-shadow:0 0 10px rgba(238,126,47,.55)} }
 
@@ -216,13 +450,12 @@ div[data-testid="stAlert"] { border-radius:12px; }
 .architectural-svg .edge-line { stroke:#334E48; stroke-width:2.2; fill:none; vector-effect:non-scaling-stroke; }
 .architectural-svg .ground-line { stroke:#9AA69F; stroke-width:1; vector-effect:non-scaling-stroke; }
 .architectural-svg .drawing-window { fill:#DCE8E4; stroke:#334E48; stroke-width:1.6; vector-effect:non-scaling-stroke; transition: x .38s ease, y .38s ease, width .38s ease, height .38s ease, fill .25s ease; }
-.architectural-svg .door-outline { fill:#EEF1ED; stroke:#53665D; stroke-width:1.5; vector-effect:non-scaling-stroke; }
 .architectural-svg .dimension-line { stroke:#68766E; stroke-width:1; fill:none; vector-effect:non-scaling-stroke; }
 .architectural-svg .dimension-tick { stroke:#68766E; stroke-width:1; vector-effect:non-scaling-stroke; }
 .architectural-svg .dimension-text { fill:#59665F; font-size:11px; font-family:'DM Sans',sans-serif; }
 .architectural-svg .view-caption { fill:#59665F; font-size:10px; font-family:'DM Sans',sans-serif; letter-spacing:.09em; font-weight:600; }
 .drawing-meta { display:flex; flex-wrap:wrap; gap:8px; margin-top:4px; }
-.drawing-meta span { padding:5px 9px; border:1px solid #E1E6E1; background:#F8FAF8; color:#52645B; font-size:11px; }
+.drawing-meta span { font-family:var(--font-body); padding:5px 9px; border:1px solid #E1E6E1; background:#F8FAF8; color:#52645B; font-size:11px; white-space:normal; overflow-wrap:anywhere; max-width:100%; }
 .small-projection .architectural-svg { margin-top:8px; }
 @media (max-width: 700px) {
   .drawing-meta { gap:5px; }
@@ -307,7 +540,8 @@ with st.sidebar:
     logo_path = BASE_DIR / "assets" / "heatload_logo.webp"
     logo_col, name_col = st.columns([1.25, 3], vertical_alignment="center")
     with logo_col:
-        st.image(str(logo_path), width=104)
+        # Read bytes to avoid Streamlit rejecting UNC/network paths (e.g. \\wsl.localhost\...).
+        st.image(logo_path.read_bytes(), width=104)
     with name_col:
         st.markdown('<div class="brand-name">HeatLoad AI</div><div class="brand-sub">Building analytics</div>', unsafe_allow_html=True)
 
@@ -352,7 +586,7 @@ if page == "Главная":
     st.markdown("""
     <div class="surface" style="padding:30px 32px">
       <div class="eyebrow">ЗАЧЕМ НУЖЕН HEATLOAD AI</div>
-      <div style="font:800 clamp(22px,3vw,34px) Manrope;letter-spacing:-.045em;line-height:1.2;color:#252B29;max-width:820px">
+      <div style="font-family:'Manrope','DM Sans',Arial,sans-serif;font-weight:800;font-size:clamp(22px,3vw,34px);letter-spacing:-.045em;line-height:1.2;color:#252B29;max-width:820px">
         Хорошие решения об энергоэффективности начинаются не после строительства, а во время проектирования.
       </div>
       <p style="font-size:15px;line-height:1.75;color:#6C756E;max-width:790px;margin-top:15px">
@@ -379,7 +613,7 @@ if page == "Главная":
             ("02", "Сохраните варианты", "Создайте несколько конфигураций для сравнения."),
             ("03", "Получите оценку", "Модель XGBoost оценивает Heating Load (Y1) по восьми признакам."),
         ]:
-            st.markdown(f'<div style="display:flex;gap:15px;padding:13px 0;border-bottom:1px solid #E5E7E1"><div style="font:800 12px Manrope;color:#52796F">{n}</div><div><div style="font-weight:700;color:#303833;font-size:14px">{title}</div><div class="small-muted">{desc}</div></div></div>', unsafe_allow_html=True)
+            st.markdown(f'<div style="display:flex;gap:15px;padding:13px 0;border-bottom:1px solid #E5E7E1"><div style="font-family:&quot;Manrope&quot;,&quot;DM Sans&quot;,Arial,sans-serif;font-weight:800;font-size:12px;color:#52796F">{n}</div><div><div style="font-weight:700;color:#303833;font-size:14px">{title}</div><div class="small-muted">{desc}</div></div></div>', unsafe_allow_html=True)
     with right:
         st.markdown("### Для кого этот инструмент")
         st.markdown("""
@@ -393,166 +627,235 @@ if page == "Главная":
 
 elif page == "Создание конфигурации":
     page_header("НОВАЯ КОНФИГУРАЦИЯ", "Соберите вариант здания", "Выберите одну из 12 геометрий набора данных. Параметры X1–X5 заполняются автоматически; X6–X8 задаются отдельно.")
-    st.markdown('<div class="info-strip">Схема обновляется при изменении параметров. Это визуальная иллюстрация пропорций и расположения окон, а не архитектурный чертёж или точная 3D-модель.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="info-strip">Схема строится в реальных пропорциях: высота и габариты плана пересчитываются из X3–X5 в метрах. При высоте 3,5 → 7 м здание на рисунке становится ровно вдвое выше. Это ортогональная схема, а не архитектурный чертёж.</div>', unsafe_allow_html=True)
     st.write("")
 
     left, right = st.columns([0.88, 1.12], gap="large")
     with left:
         st.markdown("#### Геометрическая конфигурация")
         geometry_names = [g["name"] for g in GEOMETRIES]
-        selected_name = st.selectbox("Тип геометрии из набора UCI", geometry_names, index=5,
-                                     help="Все пять геометрических признаков берутся из одной из 12 согласованных конфигураций исходного набора.")
+        selected_name = st.selectbox(
+            "Тип геометрии из набора UCI",
+            geometry_names,
+            index=5,
+            format_func=geometry_name,
+            help="Все пять геометрических признаков (X1–X5) берутся из одной из 12 согласованных конфигураций исходного набора."
+        )
+        st.caption(GEOMETRY_DESCRIPTIONS.get(selected_name, ""))
         geometry = next(g for g in GEOMETRIES if g["name"] == selected_name)
         compact, surface, wall, roof, height = (geometry[k] for k in ("X1","X2","X3","X4","X5"))
         st.caption("Автоматически рассчитанные параметры геометрии")
         st.dataframe(pd.DataFrame([{"X1 · Компактность":compact,"X2 · Поверхность, м²":surface,"X3 · Стены, м²":wall,"X4 · Крыша, м²":roof,"X5 · Высота, м":height}]), use_container_width=True, hide_index=True)
-        st.markdown("#### Остекление и категории")
-        glazing = st.select_slider("Доля остекления · X7", options=[0.0, 0.1, 0.2, 0.25, 0.3, 0.4],
-                                   value=0.2, format_func=lambda x: f"{x:.2f}".replace(".", ","))
-        orientation_label = st.selectbox("Код ориентации · X6", ["Вариант A · 2", "Вариант B · 3", "Вариант C · 4", "Вариант D · 5"],
-                                         help="Коды категорий исходного датасета. Они не интерпретируются здесь как конкретные стороны света.")
-        distribution_label = st.selectbox("Код распределения окон · X8", [f"Схема {chr(65+i)} · {i}" for i in range(6)],
-                                          help="Категориальные коды 0–5. Буквенные подписи не задают проверенную физическую схему фасадов.")
-        orientation = int(orientation_label[-1])
-        distribution = int(distribution_label[-1])
-
-    # Architectural preview: normalized orthographic projections.
-    # Dataset inputs do not define a complete building model; dimensions are therefore illustrative.
-    facade_w = 390 + (compact - 0.62) / (0.98 - 0.62) * 70
-    facade_h = 190 if height == 3.5 else 250
-    side_w = 150 + (roof - 110.25) / (220.5 - 110.25) * 55
-    front_x, base_y = 82, 326
-    front_y = base_y - facade_h
-
-    # Window count/layout is a visual convention for the selected category.
-    layouts = [
-        [(0.30, 0.48), (0.70, 0.48)],
-        [(0.18, 0.48), (0.50, 0.48), (0.82, 0.48)],
-        [(0.27, 0.30), (0.73, 0.30), (0.27, 0.70), (0.73, 0.70)],
-        [(0.18, 0.48), (0.50, 0.48), (0.82, 0.48)],
-        [(0.18, 0.30), (0.50, 0.30), (0.82, 0.30), (0.35, 0.70), (0.65, 0.70)],
-        [(0.18, 0.30), (0.50, 0.30), (0.82, 0.30), (0.18, 0.70), (0.50, 0.70), (0.82, 0.70)],
-    ]
-    chosen_layout = layouts[distribution]
-    glass_ratio = max(0.0, min(0.4, float(glazing)))
-    count = len(chosen_layout)
-    # Equal-area panes: total pane area scales with the selected glazing fraction.
-    pane_side = (facade_w * facade_h * glass_ratio / max(count, 1)) ** 0.5
-    pane_w = min(pane_side, facade_w * (0.36 if count <= 3 else 0.22))
-    pane_h = min(pane_side, facade_h * 0.65)
-    # Preserve a visible minimum gap and keep every pane inside the facade.
-    pane_w = min(pane_w, facade_w * 0.29)
-    pane_h = min(pane_h, facade_h * 0.65)
-    front_windows = ""
-    for wx, wy in chosen_layout:
-        cx = front_x + wx * facade_w
-        cy = front_y + wy * facade_h
-        x = max(front_x + 12, min(cx - pane_w / 2, front_x + facade_w - pane_w - 12))
-        y = max(front_y + 12, min(cy - pane_h / 2, base_y - pane_h - 12))
-        front_windows += (
-            f'<rect class="drawing-window" x="{x:.1f}" y="{y:.1f}" '
-            f'width="{pane_w:.1f}" height="{pane_h:.1f}" '
-            f'rx="0" fill="#DCE8E4" stroke="#334E48" stroke-width="1.7"/>'
+        st.markdown("#### Остекление и ориентация")
+        glazing = st.number_input(
+            "Доля остекления (X7), доля от 0 до 1",
+            min_value=0.0, max_value=1.0, value=0.20, step=0.05, format="%.2f",
+            help="X7 — отношение площади остекления к площади пола (в датасете площадь пола равна X4). Значения 0.0, 0.1, 0.25, 0.4; можно ввести своё значение (вне диапазона датасета прогноз менее надёжен)."
         )
+        orientation = int(st.number_input(
+            "Ориентация здания (X6), код категории",
+            min_value=2, max_value=5, value=2, step=1,
+            help="X6 — категориальный код ориентации из UCI Energy Efficiency: 2=север, 3=восток, 4=юг, 5=запад."
+        ))
+        distribution = int(st.number_input(
+            "Распределение остекления по сторонам (X8), код категории",
+            min_value=0, max_value=5, value=1, step=1,
+            help="X8 — код распределения остекления: 0 — нет/0%; 1 — равномерно по 25%; 2 — север 55%; 3 — восток 55%; 4 — юг 55%; 5 — запад 55% (остальные по 15%)."
+        ))
+        orientation_label = orientation_name(orientation)
+        distribution_label = distribution_name(distribution)
+        st.caption(f"X6: {orientation_label}")
+        st.caption(f"X8: {distribution_label}")
+        if glazing > 0.4:
+            st.warning("X7 > 0.40 — вне диапазона обучающих данных (макс. 0.40). Прогноз может быть менее надёжным.")
+        if float(glazing) == 0.0 and int(distribution) != 0:
+            st.info("В датасете при X7=0 используется только X8=0 (нет остекления). Значение X8 будет учтено моделью как введено, но это комбинация вне обучающего распределения.")
+        if float(glazing) > 0.0 and int(distribution) == 0:
+            st.info("В датасете при X7>0 используются коды X8 = 1–5. Код 0 означает отсутствие остекления.")
 
-    # Entrance is deliberately understated and kept clear of the window field.
-    door_w = min(42, facade_w * 0.12)
-    door_h = min(66, facade_h * 0.34)
-    door_x = front_x + (facade_w - door_w) / 2
-    door_y = base_y - door_h
+    # Orthographic projections in a fixed metric scale: one pixel always means
+    # the same number of metres, so 3.5 -> 7 m is exactly twice as tall.
+    length_m, width_m, height_m, square_plan = building_dimensions(roof, wall, height)
+    ELEV_SCALE = 10.0  # px per metre, elevations
+    PLAN_SCALE = 5.0   # px per metre, top view (fits the longest 48 m plan)
+    facade_w = length_m * ELEV_SCALE
+    facade_h = height_m * ELEV_SCALE
+    side_w = width_m * ELEV_SCALE
+    plan_w = length_m * PLAN_SCALE
+    plan_h = width_m * PLAN_SCALE
+    base_y = 310
+    front_x = (600 - facade_w) / 2
+    front_y = base_y - facade_h
+    dim_x = max(24, front_x - 18)
 
-    plan_w = 178 + (surface - 514.5) / (808.5 - 514.5) * 62
-    plan_h = 78 + (roof - 110.25) / (220.5 - 110.25) * 36
+    # Window layout is a (row, column) grid sized to the real facade.
+    # Panes never overlap: their size is limited by the free cell size, and the
+    # other dimension is stretched to keep the requested glazing area if possible.
+    layouts = {
+        0: [],
+        1: [(0, 0), (0, 1), (0, 2)],
+        2: [(0, 0), (0, 1), (1, 0), (1, 1)],
+        3: [(0, 0), (0, 1), (0, 2)],
+        4: [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)],
+        5: [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)],
+    }
+    chosen_layout = layouts[int(distribution)]
+    # X7 is a fraction of floor area (X4), so glazing area = X7 * X4 in m².
+    glass_area_m2 = max(0.0, min(0.4, float(glazing))) * float(roof)
+    count = len(chosen_layout)
+    margin_x = max(3, min(12, facade_w * 0.03))
+    margin_y = max(2, min(12, facade_h * 0.12))
+    gap_x = max(2, min(8, facade_w * 0.02))
+    gap_y = max(2, min(8, facade_h * 0.08))
+    rows = sorted({r for r, _ in chosen_layout})
+    row_h = max(1.0, (facade_h - 2 * margin_y - (len(rows) - 1) * gap_y) / max(len(rows), 1))
+    cell_widths = [
+        (facade_w - 2 * margin_x - (sum(1 for rr, _ in chosen_layout if rr == r) - 1) * gap_x)
+        / max(sum(1 for rr, _ in chosen_layout if rr == r), 1)
+        for r in rows
+    ]
+    cell_w = max(1.0, min(cell_widths)) if cell_widths else 1.0
+    pane_w = pane_h = 0.0
+    front_windows = ""
+    if count and glass_area_m2 > 0:
+        area_px2 = glass_area_m2 * ELEV_SCALE ** 2
+        target = (area_px2 / count) ** 0.5
+        pane_h = min(target, row_h)
+        pane_w = min(target, cell_w)
+        if pane_h < target:
+            pane_w = min(cell_w, area_px2 / (count * pane_h))
+        if pane_w < target:
+            pane_h = min(row_h, area_px2 / (count * pane_w))
+        pane_w, pane_h = min(pane_w, cell_w), min(pane_h, row_h)
+        for r, c in chosen_layout:
+            peers = [cc for rr, cc in chosen_layout if rr == r]
+            idx = peers.index(c)
+            cell = (facade_w - 2 * margin_x - (len(peers) - 1) * gap_x) / len(peers)
+            x = front_x + margin_x + idx * (cell + gap_x) + (cell - pane_w) / 2
+            y = front_y + margin_y + rows.index(r) * (row_h + gap_y) + (row_h - pane_h) / 2
+            front_windows += (
+                f'<rect class="drawing-window" x="{x:.1f}" y="{y:.1f}" '
+                f'width="{pane_w:.1f}" height="{pane_h:.1f}" '
+                f'rx="0" fill="#DCE8E4" stroke="#334E48" stroke-width="1.7"/>'
+            )
+    shown_area_m2 = count * pane_w * pane_h / ELEV_SCALE ** 2
+    glazing_note = (
+        f" Показано {fmt_m(shown_area_m2)} м² из {fmt_m(glass_area_m2)} м² — остальное не помещается на фасаде."
+        if count and shown_area_m2 < glass_area_m2 - 0.05 else ""
+    )
+
+    # Дверь убрана: при двух рядах окон она пересекалась с нижним рядом.
     rotation = [0, 90, 180, 270][orientation - 2]
+    plan_note = (
+        " Для этой конфигурации X3/X4 не описывают прямоугольник точно — план показан квадратом той же площади X4."
+        if square_plan else ""
+    )
+    prev = st.session_state.get("drawing_prev", {})
 
     with right:
         st.markdown("#### Как выглядит конфигурация")
-        st.markdown(f"""
+        components.html(DRAWING_CSS + f"""
         <div class="surface technical-preview" style="padding:17px 18px 12px">
           <div class="drawing-heading">
             <span class="metric-label">ФАСАД · ОРТОГОНАЛЬНАЯ ПРОЕКЦИЯ</span>
-            <span class="drawing-note">УСЛОВНЫЙ МАСШТАБ</span>
+            <span class="drawing-note">МАСШТАБ · 1 м = 10 px</span>
           </div>
-          <svg class="architectural-svg main-elevation" viewBox="0 0 600 405" width="100%" role="img" aria-label="Условный архитектурный фасад">
+          <svg class="architectural-svg main-elevation" viewBox="0 200 600 180" width="100%" role="img" aria-label="Архитектурный фасад в метрическом масштабе">
             <defs>
               <pattern id="drawingGrid" width="10" height="10" patternUnits="userSpaceOnUse">
                 <path d="M 10 0 L 0 0 0 10" fill="none" stroke="#E9EDE9" stroke-width=".55"/>
               </pattern>
             </defs>
-            <rect x="1" y="1" width="598" height="403" fill="url(#drawingGrid)" opacity=".55"/>
-            <!-- ground and building outline -->
+            <rect x="1" y="201" width="598" height="178" fill="url(#drawingGrid)" opacity=".55"/>
             <line x1="42" y1="{base_y}" x2="558" y2="{base_y}" class="ground-line"/>
-            <rect x="{front_x}" y="{front_y:.1f}" width="{facade_w:.1f}" height="{facade_h}" class="building-outline"/>
-            <line x1="{front_x}" y1="{front_y:.1f}" x2="{front_x+facade_w:.1f}" y2="{front_y:.1f}" class="edge-line"/>
+            {animated_rect(prev, "main_rect", front_x, front_y, facade_w, facade_h)}
+            {animated_line(prev, "main_edge", front_x, front_y, front_x + facade_w, front_y, "edge-line")}
             {front_windows}
-            <rect x="{door_x:.1f}" y="{door_y:.1f}" width="{door_w:.1f}" height="{door_h:.1f}" class="door-outline"/>
-            <line x1="{door_x+door_w-7:.1f}" y1="{door_y+door_h*.52:.1f}" x2="{door_x+door_w-4:.1f}" y2="{door_y+door_h*.52:.1f}" class="dimension-tick"/>
-            <!-- dimensions -->
-            <line x1="55" y1="{front_y:.1f}" x2="55" y2="{base_y}" class="dimension-line"/>
-            <line x1="49" y1="{front_y:.1f}" x2="61" y2="{front_y:.1f}" class="dimension-tick"/>
-            <line x1="49" y1="{base_y}" x2="61" y2="{base_y}" class="dimension-tick"/>
-            <text x="42" y="{(front_y+base_y)/2:.1f}" class="dimension-text" text-anchor="middle" transform="rotate(-90 42 {(front_y+base_y)/2:.1f})">{str(height).replace('.', ',')} м</text>
-            <line x1="{front_x}" y1="348" x2="{front_x+facade_w:.1f}" y2="348" class="dimension-line"/>
-            <line x1="{front_x}" y1="342" x2="{front_x}" y2="354" class="dimension-tick"/>
-            <line x1="{front_x+facade_w:.1f}" y1="342" x2="{front_x+facade_w:.1f}" y2="354" class="dimension-tick"/>
-            <text x="{front_x+facade_w/2:.1f}" y="366" class="dimension-text" text-anchor="middle">условная ширина фасада</text>
-            <text x="300" y="393" class="view-caption" text-anchor="middle">ВИД СПЕРЕДИ · {distribution_label.upper()}</text>
+            {animated_line(prev, "main_hdim", dim_x, front_y, dim_x, base_y, "dimension-line")}
+            {animated_line(prev, "main_htick", dim_x - 6, front_y, dim_x + 6, front_y, "dimension-tick")}
+            <line x1="{dim_x-6:.1f}" y1="{base_y}" x2="{dim_x+6:.1f}" y2="{base_y}" class="dimension-tick"/>
+            <text x="{dim_x-8:.1f}" y="{(front_y+base_y)/2:.1f}" class="dimension-text" text-anchor="middle" transform="rotate(-90 {dim_x-8:.1f} {(front_y+base_y)/2:.1f})">{svg_tween(prev, 'main_htext', {'x': dim_x - 8, 'y': (front_y + base_y) / 2}, ('x', 'y'))}{fmt_m(height_m)} м</text>
+            {animated_line(prev, "main_wdim", front_x, base_y + 22, front_x + facade_w, base_y + 22, "dimension-line")}
+            {animated_line(prev, "main_wtick_l", front_x, base_y + 16, front_x, base_y + 28, "dimension-tick")}
+            {animated_line(prev, "main_wtick_r", front_x + facade_w, base_y + 16, front_x + facade_w, base_y + 28, "dimension-tick")}
+            <text x="{front_x+facade_w/2:.1f}" y="{base_y+40}" class="dimension-text" text-anchor="middle">{svg_tween(prev, 'main_wtext', {'x': front_x + facade_w / 2}, ('x',))}{fmt_m(length_m)} м</text>
+            <text x="300" y="372" class="view-caption" text-anchor="middle">ВИД СПЕРЕДИ</text>
           </svg>
           <div class="drawing-meta">
-            <span>Высота: {str(height).replace('.', ',')} м</span>
-            <span>Доля остекления: {int(glazing*100)}%</span>
-            <span>{distribution_label}</span>
+            <span>Габариты: {fmt_m(length_m)} × {fmt_m(width_m)} × {fmt_m(height_m)} м</span>
+            <span>Площадь пола X4: {fmt_m(roof)} м²</span>
+            <span>Остекление X7: {str(glazing).replace('.', ',')} → {fmt_m(glass_area_m2)} м²</span>
+            <span>X6: {orientation_name(orientation)}</span>
+            <span>X8: код {distribution}</span>
           </div>
+          <div class="small-muted" style="margin-top:8px; line-height:1.5; white-space:normal; overflow-wrap:anywhere;">Ориентация: {orientation_name(orientation)}. {distribution_label}.{plan_note}{glazing_note}</div>
         </div>
-        """, unsafe_allow_html=True)
+        """, height=360, scrolling=False)
 
         st.write("")
         view1, view2 = st.columns(2, gap="medium")
         with view1:
             side_x = (270 - side_w) / 2
-            side_top = 210 - facade_h * 0.72
+            side_top = 210 - facade_h
             side_panes = ""
             # Side projection uses its own local coordinates, never front-view coordinates.
-            side_count = max(1, min(3, count // 2))
-            side_pw = min(38, max(0, pane_w * 0.55))
-            side_ph = min(62, max(0, pane_h * 0.55))
+            side_count = max(1, min(3, count // 2)) if count and glass_area_m2 > 0 else 0
+            side_pw = min(side_w / (side_count + 1) * 0.7, pane_w) if side_count else 0.0
+            side_ph = min(facade_h * 0.55, pane_h) if side_count else 0.0
             for idx in range(side_count):
                 sx = side_x + (idx + 1) * side_w / (side_count + 1) - side_pw / 2
-                sy = side_top + facade_h * 0.34
+                sy = side_top + (facade_h - side_ph) / 2
                 side_panes += f'<rect class="drawing-window" x="{sx:.1f}" y="{sy:.1f}" width="{side_pw:.1f}" height="{side_ph:.1f}" rx="0"/>'
-            st.markdown(f"""
+            components.html(DRAWING_CSS + f"""
             <div class="surface technical-preview small-projection" style="padding:13px">
-              <div class="metric-label">БОКОВОЙ ФАСАД</div>
-              <svg class="architectural-svg" viewBox="0 0 270 270" width="100%" role="img" aria-label="Условный боковой фасад">
+              <div class="metric-label">БОКОВОЙ ФАСАД · 1 м = 10 px</div>
+              <svg class="architectural-svg" viewBox="0 120 270 140" width="100%" role="img" aria-label="Боковой фасад в метрическом масштабе">
                 <line x1="14" y1="210" x2="256" y2="210" class="ground-line"/>
-                <rect x="{side_x:.1f}" y="{side_top:.1f}" width="{side_w:.1f}" height="{facade_h*.72:.1f}" class="building-outline"/>
+                {animated_rect(prev, "side_rect", side_x, side_top, side_w, facade_h)}
                 {side_panes}
-                <line x1="{side_x:.1f}" y1="{side_top:.1f}" x2="{side_x+side_w:.1f}" y2="{side_top:.1f}" class="edge-line"/>
-                <text x="135" y="248" class="view-caption" text-anchor="middle">ПРОЕКЦИЯ СБОКУ</text>
+                {animated_line(prev, "side_edge", side_x, side_top, side_x + side_w, side_top, "edge-line")}
+                <text x="135" y="248" class="view-caption" text-anchor="middle">{fmt_m(width_m)} м × {fmt_m(height_m)} м</text>
               </svg>
             </div>
-            """, unsafe_allow_html=True)
+            """, height=215, scrolling=False)
         with view2:
             plan_x = (270 - plan_w) / 2
-            plan_y = (210 - plan_h) / 2 + 5
-            st.markdown(f"""
+            plan_y = 160 - plan_h / 2
+            components.html(DRAWING_CSS + f"""
             <div class="surface technical-preview small-projection" style="padding:13px">
-              <div class="metric-label">ПЛАН · ВИД СВЕРХУ</div>
-              <svg class="architectural-svg" viewBox="0 0 270 270" width="100%" role="img" aria-label="Условный план здания сверху">
-                <rect x="{plan_x:.1f}" y="{plan_y:.1f}" width="{plan_w:.1f}" height="{plan_h:.1f}" class="building-outline"/>
-                <line x1="135" y1="20" x2="135" y2="52" class="dimension-line" transform="rotate({rotation} 135 135)"/>
-                <path d="M135 14 L129 26 L141 26 Z" fill="#334E48" transform="rotate({rotation} 135 135)"/>
+              <div class="metric-label">ПЛАН · 1 м = 5 px</div>
+              <svg class="architectural-svg" viewBox="0 120 270 140" width="100%" role="img" aria-label="План здания в метрическом масштабе">
+                {animated_rect(prev, "plan_rect", plan_x, plan_y, plan_w, plan_h)}
+                <line x1="135" y1="128" x2="135" y2="152" class="dimension-line" transform="rotate({rotation} 135 160)"/>
+                <path d="M135 122 L129 134 L141 134 Z" fill="#334E48" transform="rotate({rotation} 135 160)"/>
+                <text x="135" y="232" class="dimension-text" text-anchor="middle">{fmt_m(length_m)} × {fmt_m(width_m)} м</text>
                 <text x="135" y="248" class="view-caption" text-anchor="middle">ОРИЕНТАЦИЯ · {orientation_label.upper()}</text>
               </svg>
             </div>
-            """, unsafe_allow_html=True)
-        st.caption("Проекции построены как наглядная схема по входным параметрам. Они не являются рабочим чертежом и не восстанавливают точную геометрию здания.")
+            """, height=215, scrolling=False)
+
+        # Координаты текущего кадра понадобятся следующему rerun как «from».
+        st.session_state.drawing_prev = {
+            "main_rect": {"x": front_x, "y": front_y, "width": facade_w, "height": facade_h},
+            "main_edge": {"x1": front_x, "y1": front_y, "x2": front_x + facade_w, "y2": front_y},
+            "main_hdim": {"x1": dim_x, "y1": front_y, "x2": dim_x, "y2": base_y},
+            "main_htick": {"x1": dim_x - 6, "y1": front_y, "x2": dim_x + 6, "y2": front_y},
+            "main_htext": {"x": dim_x - 8, "y": (front_y + base_y) / 2},
+            "main_wdim": {"x1": front_x, "y1": base_y + 22, "x2": front_x + facade_w, "y2": base_y + 22},
+            "main_wtick_l": {"x1": front_x, "y1": base_y + 16, "x2": front_x, "y2": base_y + 28},
+            "main_wtick_r": {"x1": front_x + facade_w, "y1": base_y + 16, "x2": front_x + facade_w, "y2": base_y + 28},
+            "main_wtext": {"x": front_x + facade_w / 2},
+            "side_rect": {"x": side_x, "y": side_top, "width": side_w, "height": facade_h},
+            "side_edge": {"x1": side_x, "y1": side_top, "x2": side_x + side_w, "y2": side_top},
+            "plan_rect": {"x": plan_x, "y": plan_y, "width": plan_w, "height": plan_h},
+        }
+        st.caption("Габариты получены из X3 (площадь стен), X4 (площадь пола/крыши) и X5 (высота) в метрах; масштаб фиксирован для всех конфигураций. Это наглядная ортогональная схема, а не рабочий чертёж.")
     st.write("")
     st.markdown('<div class="rule"></div>', unsafe_allow_html=True)
     current = {"Геометрия": selected_name, "X1": float(compact), "X2": float(surface), "X3": float(wall),
                "X4": float(roof), "X5": float(height), "X6": int(orientation), "X7": float(glazing), "X8": int(distribution)}
     st.markdown("#### Входные признаки модели")
-    st.dataframe(pd.DataFrame([{k: current[k] for k in FEATURES}]), use_container_width=True, hide_index=True)
+    st.dataframe(vertical_config_df(current), use_container_width=True, hide_index=True)
     save_col, predict_col = st.columns(2)
     with save_col:
         if st.button("Сохранить конфигурацию", use_container_width=True):
@@ -581,13 +884,13 @@ elif page == "Предсказание нагрузки":
         building = st.session_state.current_building
         st.markdown(f'<div class="info-strip">Текущая конфигурация: <b>{building.get("Геометрия", "Пользовательская")}</b>. При необходимости измените параметры на странице создания конфигурации.</div>', unsafe_allow_html=True)
         st.markdown("#### Данные, передаваемые модели")
-        st.dataframe(pd.DataFrame([{k: building[k] for k in FEATURES}]), use_container_width=True, hide_index=True)
+        st.dataframe(vertical_config_df(building), use_container_width=True, hide_index=True)
         state = st.session_state.predict_state
         if state == "completed":
-            st.markdown('<style>.st-key-predict_btn button{background:linear-gradient(110deg,#E7A15E,#D97A36)!important;border-color:#D17A3C!important;color:#402311!important;box-shadow:0 0 8px rgba(224,126,54,.36),inset 0 0 8px rgba(255,218,176,.42)!important;animation:none!important}</style>', unsafe_allow_html=True)
+            st.markdown('<style>html body [data-testid="stElementContainer"].st-key-predict_btn button{background:linear-gradient(110deg,#E7A15E,#D97A36)!important;border-color:#D17A3C!important;color:#FFF8F2!important;-webkit-text-fill-color:#FFF8F2!important;box-shadow:0 0 8px rgba(224,126,54,.36),inset 0 0 8px rgba(255,218,176,.42)!important;animation:none!important}html body [data-testid="stElementContainer"].st-key-predict_btn button *{color:#FFF8F2!important;-webkit-text-fill-color:#FFF8F2!important}</style>', unsafe_allow_html=True)
         if st.button("Рассчитать Heating Load", type="primary", use_container_width=True, key="predict_btn"):
             st.session_state.predict_state = "calculating"
-            st.markdown('<style>.st-key-predict_btn button{background:linear-gradient(110deg,#F7B36A,#E9782F,#FFD08C)!important;border-color:#E98A43!important;color:#3E2112!important;box-shadow:0 0 17px rgba(238,126,47,.78)!important;animation:emberFlow 1.05s ease-in-out infinite!important;transition:all .55s cubic-bezier(.2,.75,.25,1)!important}</style>', unsafe_allow_html=True)
+            st.markdown('<style>html body [data-testid="stElementContainer"].st-key-predict_btn button{background:linear-gradient(110deg,#F7B36A,#E9782F,#FFD08C)!important;border-color:#E98A43!important;color:#FFF8F2!important;-webkit-text-fill-color:#FFF8F2!important;box-shadow:0 0 17px rgba(238,126,47,.78)!important;animation:emberFlow 1.05s ease-in-out infinite!important;transition:all .55s cubic-bezier(.2,.75,.25,1)!important}html body [data-testid="stElementContainer"].st-key-predict_btn button *{color:#FFF8F2!important;-webkit-text-fill-color:#FFF8F2!important}</style>', unsafe_allow_html=True)
             try:
                 progress = st.progress(0, text="Подготовка входных параметров…")
                 for pct, message in [(18, "Подготовка входных параметров…"), (42, "Загрузка модели XGBoost…"), (68, "Расчёт тепловой нагрузки…")]:
@@ -609,7 +912,7 @@ elif page == "Предсказание нагрузки":
             except Exception as exc:
                 st.session_state.predict_state = "idle"
                 st.session_state.prediction = None
-                st.markdown('<style>.st-key-predict_btn button{background:linear-gradient(110deg,#DDF7FF,#BDEAF8 48%,#EAFBFF)!important;border-color:#8CCFE4!important;color:#174D60!important;box-shadow:0 0 10px rgba(89,199,232,.48),inset 0 0 14px rgba(255,255,255,.92)!important;animation:frostPulse 2.8s ease-in-out infinite!important}</style>', unsafe_allow_html=True)
+                st.markdown('<style>html body [data-testid="stElementContainer"].st-key-predict_btn button{background:linear-gradient(110deg,#DDF7FF,#BDEAF8 48%,#EAFBFF)!important;border-color:#8CCFE4!important;color:#183F4D!important;-webkit-text-fill-color:#183F4D!important;box-shadow:0 0 10px rgba(89,199,232,.48),inset 0 0 14px rgba(255,255,255,.92)!important;animation:frostPulse 2.8s ease-in-out infinite!important}html body [data-testid="stElementContainer"].st-key-predict_btn button *{color:#183F4D!important;-webkit-text-fill-color:#183F4D!important}</style>', unsafe_allow_html=True)
                 st.error(f"Не удалось выполнить предсказание: {exc}")
         if st.session_state.prediction and st.session_state.prediction.get("building") == building:
             value = st.session_state.prediction["value"]
@@ -637,19 +940,39 @@ elif page == "Сравнение вариантов":
             chosen = [st.session_state.variants[i] for i in indices]
             frame = pd.DataFrame(chosen, index=[f"Вариант {i+1}" for i in indices])
             st.markdown("#### Сводная таблица")
-            st.dataframe(frame, use_container_width=True)
+            table = display_config_df(frame.reset_index(drop=True))
+            table.insert(0, "Вариант", [f"Вариант {i+1}" for i in indices])
+            if "Прогноз Y1" in frame.columns:
+                table["Прогноз Y1 (кВт·ч/м²)"] = frame["Прогноз Y1"].values
+            st.dataframe(table, use_container_width=True, hide_index=True)
+
+            chart_specs = [
+                ("X1", "Компактность (X1)", "#52796F"),
+                ("X2", "Площадь поверхностей (X2), м²", "#7A9E8C"),
+                ("X7", "Доля остекления (X7)", "#C58B62"),
+            ]
             cols = st.columns(3)
-            for col, key, label in zip(cols, ["X1","X2","X7"], ["Компактность X1","Поверхность X2, м²","Остекление X7"]):
+            for col, (key, label, color) in zip(cols, chart_specs):
                 with col:
                     st.markdown(f"**{label}**")
-                    st.bar_chart(frame[[key]])
+                    chart_df = frame[[key]].rename(columns={key: label})
+                    st.bar_chart(chart_df, color=color, height=220, use_container_width=True)
             if "Прогноз Y1" in frame.columns and frame["Прогноз Y1"].notna().any():
                 st.markdown("#### Сопоставление прогнозов Heating Load")
-                pred_frame = frame[["Прогноз Y1"]].dropna()
+                pred_frame = frame[["Прогноз Y1"]].dropna().rename(columns={"Прогноз Y1": "Y1, кВт·ч/м²"})
                 if not pred_frame.empty:
-                    st.bar_chart(pred_frame)
-                    best_idx = pred_frame["Прогноз Y1"].idxmin()
-                    st.info(f"Наименьший прогноз среди выбранных вариантов: {best_idx} ({pred_frame.loc[best_idx, 'Прогноз Y1']:.3f}). Это сравнение прогнозов модели, не доказательство оптимальности для реального здания.")
+                    left_c, right_c = st.columns([1.2, 1])
+                    with left_c:
+                        st.bar_chart(pred_frame, color="#365D53", height=260, use_container_width=True)
+                    with right_c:
+                        best_idx = pred_frame["Y1, кВт·ч/м²"].idxmin()
+                        best_val = pred_frame.loc[best_idx, "Y1, кВт·ч/м²"]
+                        st.markdown(
+                            f'<div class="surface"><div class="metric-label">Наименьший прогноз</div>'
+                            f'<div class="metric-value" style="font-size:24px;color:#365D53">{best_val:.3f} кВт·ч/м²</div>'
+                            f'<div class="metric-foot">{best_idx}. Сравнение прогнозов модели, не доказательство оптимальности для реального здания.</div></div>',
+                            unsafe_allow_html=True,
+                        )
         if st.button("Удалить все варианты"):
             st.session_state.variants = []
             st.rerun()
@@ -707,15 +1030,51 @@ elif page == "Источники":
 
     Разбиение в ноутбуке: 70% train, 15% validation, 15% test, `random_state=42`; подбор параметров — `RandomizedSearchCV` с 5-fold `KFold`. Тестовая часть отделяется до настройки моделей.
     """)
-    st.markdown("### Метрики качества, зафиксированные в отчёте эксперимента")
+    st.markdown("### Результаты оценки (воспроизведено, random split 70/15/15)")
+    st.markdown("Протокол из `notebooks/model_training.ipynb` (seed=42, KFold(5) внутри RandomizedSearchCV, n_iter=30, early stopping 50). Метрики ниже **воспроизведены** повторным расчётом на UCI ENB2012 (те же разбиение/seed) и совпали с зафиксированным отчётом; сохранённый артефакт `models/xgboost.json` дополнительно проверен на том же split.")
     metrics = pd.DataFrame([
-        ["XGBoost", "Validation", 0.9986, 0.2832, 0.3780, 1.1877],
-        ["XGBoost", "Test", 0.9985, 0.2527, 0.3837, 1.1938],
-        ["LightGBM", "Validation", 0.9983, 0.3144, 0.4144, 1.3846],
-        ["LightGBM", "Test", 0.9982, 0.2931, 0.4225, 1.4656],
+        ["XGBoost (сохранённый артефакт)", "Validation", 0.9986, 0.2832, 0.3780, 1.1877],
+        ["XGBoost (сохранённый артефакт)", "Test",       0.9985, 0.2527, 0.3837, 1.1938],
+        ["XGBoost (переобучение, ref)", "Test", 0.9983, 0.2754, 0.4043, 1.3183],
+        ["LightGBM (альтернатива)", "Validation", 0.9983, 0.3144, 0.4144, 1.3846],
+        ["LightGBM (альтернатива)", "Test",       0.9982, 0.2931, 0.4225, 1.4656],
     ], columns=["Модель", "Выборка", "R²", "MAE", "RMSE", "MAPE, %"])
     st.dataframe(metrics, use_container_width=True, hide_index=True)
-    st.caption("Важно: сохранённый ноутбук содержит код обучения, но не сохранённые outputs ячеек. Таблица выше перенесена из ранее зафиксированных результатов эксперимента и требует повторного подтверждения запуском ноутбука. Метрики получены при случайном разбиении и могут быть оптимистичны из-за повторяющихся геометрических конфигураций.")
+    st.caption("Пример чтения: на test MAE сохранённого XGBoost = 0,253 кВт·ч/м² при диапазоне Y1 6,01–43,10 (среднее 22,31) — ~1,1% от среднего; MAPE 1,19%.")
+
+    st.markdown("### Обоснование выбора модели и гиперпараметров")
+    st.markdown("""
+- **Сравнение альтернатив (одинаковый random split 70/15/15, одинаковые признаки X1–X8, seed=42):** XGBoost, LightGBM, RandomForest, GradientBoosting и Ridge (линейный ориентир). На random-split XGBoost лучший по MAE/RMSE/MAPE.
+- **Подбор гиперпараметров:** `RandomizedSearchCV`, `n_iter=30`, `scoring='neg_root_mean_squared_error'`, `cv=KFold(5, shuffle=True, random_state=42)`. Тестовая выборка отделена до подбора.
+- **Пространство XGBoost:** `n_estimators` [300,600,900], `max_depth` [2,3,4,5], `learning_rate` [0.01,0.03,0.05,0.1], `subsample` [0.7,0.85,1.0], `colsample_bytree` [0.7,0.85,1.0]. Early stopping (`early_stopping_rounds=50`, eval на validation, метрика rmse).
+- **Пространство LightGBM:** `n_estimators` [300,600,900], `num_leaves` [7,15,31], `learning_rate` [0.01,0.03,0.05,0.1], `subsample` [0.7,0.85,1.0], `colsample_bytree` [0.7,0.85,1.0], early stopping 50.
+- **Реальный артефакт (`models/xgboost.json`):** 404 дерева (`best_iteration=403`), objective `reg:squarederror`, 8 признаков X1–X8. `best_score` (validation RMSE) = **0.377956** (согласуется с validation RMSE ~0.378).
+""")
+
+    st.markdown("### Проверка на ранее не встречавшихся геометриях (критично, воспроизведено)")
+    st.markdown("""
+Случайный split завышает качество: 768 строк — вариации всего **12 базовых геометрий** (X1–X5), по 64 строки на геометрию. При random split одна и та же геометрия попадает и в train, и в test.
+
+**Выполненная проверка (group split по геометрии, seed=42):** группа = `(X1..X5)` (12 групп). Разбиение по группам: 8 геометрий train / 2 val / 2 test (test-геометрии не встречаются в train). Модели обучались заново на train-группах и оценивались на test-группах.
+""")
+    group_metrics = pd.DataFrame([
+        ["Ridge (linear)", "Group-split test (новые геометрии)", 0.9633, 1.2198, 1.5986, 7.1488],
+        ["RandomForest",   "Group-split test (новые геометрии)", 0.9283, 2.1522, 2.2346, 11.6010],
+        ["GradientBoosting","Group-split test (новые геометрии)", 0.9235, 2.1354, 2.3072, 10.7332],
+        ["XGBoost (retrained ref)", "Group-split test (новые геометрии)", 0.8948, 2.6823, 2.7065, 15.7018],
+        ["XGBoost (сохранённый артефакт)", "Random-split test (те же геометрии могли быть в train)", 0.9985, 0.2527, 0.3837, 1.1938],
+    ], columns=["Модель", "Схема оценки", "R²", "MAE", "RMSE", "MAPE, %"])
+    st.dataframe(group_metrics, use_container_width=True, hide_index=True)
+    st.caption("Вывод: на реально новых геометриях ошибка бустингов/деревьев вырастает в ~7–10 раз по MAE против random-split (это честная оценка обобщения). Линейная Ridge деградирует меньше, но всё равно хуже random-split. Поэтому высокая метрика random-split НЕ означает, что модель точно обобщает на новые формы зданий; для продакшена нужны данные с большим разнообразием геометрий или явное ограничение области применения 12 конфигурациями.")
+    example = pd.DataFrame([
+        {"Пример":"Компактный высокий, без остекления", "X1":0.98,"X2":514.5,"X3":294.0,"X4":110.25,"X5":7.0,"X6":2,"X7":0.0,"X8":0,"Ожидаемый Y1 (диапазон датасета)":"~15.6 (min-класс)"},
+        {"Пример":"Компактный высокий, макс. остекление", "X1":0.98,"X2":514.5,"X3":294.0,"X4":110.25,"X5":7.0,"X6":2,"X7":0.4,"X8":5,"Ожидаемый Y1 (диапазон датасета)":"~28–32"},
+        {"Пример":"Вытянутый низкий, без остекления", "X1":0.62,"X2":808.5,"X3":367.5,"X4":220.5,"X5":3.5,"X6":2,"X7":0.0,"X8":0,"Ожидаемый Y1 (диапазон датасета)":"~6–8 (близко к min)"},
+        {"Пример":"Вытянутый низкий, макс. остекление", "X1":0.62,"X2":808.5,"X3":367.5,"X4":220.5,"X5":3.5,"X6":2,"X7":0.4,"X8":5,"Ожидаемый Y1 (диапазон датасета)":"~16–20"},
+    ])
+    st.markdown("### Примеры входов и ориентиры по Y1 (из структуры датасета)")
+    st.dataframe(example, use_container_width=True, hide_index=True)
+    st.caption("Диапазон Y1 в датасете: 6.01–43.1, среднее 22.31 кВт·ч/м². Точные прогнозы для примеров даёт модель в приложении; ориентиры показаны для sanity-check.")
     st.markdown("### Характеристики обучающей выборки")
     st.markdown("768 строк, 8 входных признаков и две целевые переменные Y1/Y2. Данные получены компьютерным моделированием 12 геометрических конфигураций в Ecotect. В приложении подключена модель только для Y1; прогноз Y2 пока не реализован.")
     st.markdown("### Связи геометрических признаков")
@@ -730,8 +1089,146 @@ elif page == "Источники":
     st.markdown('<div class="info-strip">Перед публикацией прогнозов необходимо проверить качество модели на отложенной выборке, документировать диапазоны применимости и не выдавать оценку за гарантированный результат для реального здания.</div>', unsafe_allow_html=True)
 
 elif page == "Оптимизация":
-    page_header("ИССЛЕДОВАНИЕ КОНФИГУРАЦИЙ", "Поиск энергоэффективных решений", "Модуль для последующего поиска допустимых сочетаний параметров здания.")
-    st.markdown('<div class="surface"><div class="eyebrow">МОДУЛЬ В РАЗРАБОТКЕ</div><div class="param-title" style="font-size:21px">Оптимизация станет доступна после обучения модели</div><div class="param-desc">Планируется использовать обученную модель как приближённую функцию для оценки вариантов. Поиск будет ограничен диапазонами и согласованными комбинациями исходного набора данных.</div></div>', unsafe_allow_html=True)
+    page_header("ИССЛЕДОВАНИЕ КОНФИГУРАЦИЙ", "Поиск энергоэффективных решений", "Перебор допустимых конфигураций в пределах домена датасета (12 геометрий × X6/X7/X8) с оценкой Heating Load (Y1) сохранённой моделью XGBoost.")
+    st.markdown('<div class="info-strip">Оптимизация ограничена данными UCI Energy Efficiency: только 12 геометрий (X1–X5) и наблюдавшиеся комбинации X6–X8. Это поиск минимума <i>прогноза модели</i> в допустимой области, а не инженерная оптимизация реального здания.</div>', unsafe_allow_html=True)
     st.write("")
-    st.markdown("**Что появится после подключения модели**")
-    st.markdown("- Генерация допустимых конфигураций здания.\n- Оценка прогнозируемой нагрузки на отопление.\n- Сравнение лучших вариантов и просмотр исходных параметров.")
+    with st.form("opt_form"):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            height_filter = st.selectbox("Высота X5", ["Любая", "3.5 м (низкие)", "7.0 м (высокие)"])
+            top_n = st.slider("Показать лучших вариантов", 3, 15, 5)
+        with c2:
+            glazing_text = st.text_input(
+                "Доля остекления (X7), значения через запятую",
+                value="0.0, 0.1, 0.25, 0.4",
+                help="Введите одно или несколько значений X7 (доля 0–1) через запятую. Пример: 0.0, 0.1, 0.2, 0.25, 0.4. Значения вне 0.0–0.4 выходят за диапазон датасета."
+            )
+            orient_text = st.text_input(
+                "Ориентация (X6), коды через запятую",
+                value="2, 3, 4, 5",
+                help="Коды ориентации X6 через запятую. Датасет: 2=север, 3=восток, 4=юг, 5=запад."
+            )
+        with c3:
+            dist_text = st.text_input(
+                "Распределение остекления (X8), коды через запятую",
+                value="0, 1, 2, 3, 4, 5",
+                help="Коды X8 через запятую (0–5). 0=нет остекления, 1=равномерно, 2=север 55%, 3=восток 55%, 4=юг 55%, 5=запад 55%."
+            )
+            st.selectbox("Цель оптимизации", ["Минимальная отопительная нагрузка Y1 (кВт·ч/м²)"])  # фиксированная цель для Y1
+        submitted = st.form_submit_button("Найти лучшие конфигурации", type="primary", use_container_width=True)
+
+    if submitted:
+        def _parse_floats(text):
+            parts = [p.strip().replace(',', '.') for p in str(text).replace(';', ',').split(',')]
+            vals = []
+            for p in parts:
+                if p:
+                    vals.append(float(p))
+            return vals
+        def _parse_ints(text):
+            parts = [p.strip() for p in str(text).replace(';', ',').split(',')]
+            vals = []
+            for p in parts:
+                if p:
+                    vals.append(int(float(p)))
+            return vals
+
+        parse_error = None
+        orient_vals = []
+        glazing_vals = []
+        dist_vals = []
+        try:
+            orient_vals = _parse_ints(orient_text)
+            glazing_vals = _parse_floats(glazing_text)
+            dist_vals = _parse_ints(dist_text)
+        except Exception:
+            parse_error = "Не удалось разобрать X6/X7/X8. Введите числа через запятую. Пример: X7 = 0.0, 0.1, 0.25, 0.4; X6 = 2,3,4,5; X8 = 0,1,2,3,4,5."
+
+        if parse_error:
+            st.error(parse_error)
+        elif not glazing_vals or not orient_vals or not dist_vals:
+            st.error("Введите хотя бы одно значение для X6, X7 и X8.")
+        else:
+            bad_x7 = [v for v in glazing_vals if v < 0 or v > 1]
+            bad_x6 = [v for v in orient_vals if v < 2 or v > 5]
+            bad_x8 = [v for v in dist_vals if v < 0 or v > 5]
+            if bad_x7:
+                st.error(f"X7 должен быть в диапазоне 0–1. Некорректные значения: {bad_x7}")
+            elif bad_x6 or bad_x8:
+                st.error(f"Коды вне диапазона датасета: X6={bad_x6} (допустимо 2–5), X8={bad_x8} (допустимо 0–5).")
+            else:
+                if any(v > 0.4 for v in glazing_vals):
+                    st.warning("Есть значения X7 > 0.40 (вне диапазона датасета 0.0–0.4). Прогноз для них менее надёжен.")
+                try:
+                    model = load_heating_model()
+                    geoms = GEOMETRIES
+                    if height_filter.startswith("3.5"):
+                        geoms = [g for g in geoms if g["X5"] == 3.5]
+                    elif height_filter.startswith("7.0"):
+                        geoms = [g for g in geoms if g["X5"] == 7.0]
+                    rows = []
+                    for g in geoms:
+                        for x6 in orient_vals:
+                            for x7 in glazing_vals:
+                                # ограничение датасета: X8==0 только при X7==0; при X7>0 допустимы X8 1..5
+                                valid_x8 = [0] if float(x7) == 0.0 else [d for d in dist_vals if d != 0]
+                                for x8 in valid_x8:
+                                    rows.append({
+                                        "Геометрия": g["name"], "X1": g["X1"], "X2": g["X2"], "X3": g["X3"], "X4": g["X4"], "X5": g["X5"],
+                                        "X6": int(x6), "X7": float(x7), "X8": int(x8),
+                                    })
+                    if not rows:
+                        st.warning("Нет допустимых комбинаций для выбранных ограничений (учтите: при X7=0 допустим только X8=0).")
+                    else:
+                        cand = pd.DataFrame(rows)
+                        dmatrix = xgb.DMatrix(cand[FEATURES], feature_names=FEATURES)
+                        cand["Прогноз Y1, кВт·ч/м²"] = model.predict(dmatrix)
+                        cand = cand.sort_values("Прогноз Y1, кВт·ч/м²", ascending=True).reset_index(drop=True)
+                        st.session_state["opt_results"] = cand
+                        st.session_state["opt_top_n"] = top_n
+                except Exception as exc:
+                    st.error(f"Не удалось выполнить оптимизацию: {exc}")
+
+    if "opt_results" in st.session_state:
+        cand = st.session_state["opt_results"]
+        top_n = int(st.session_state.get("opt_top_n", 5))
+        best = cand.head(top_n).copy()
+        best.insert(0, "Ранг", range(1, len(best) + 1))
+        st.markdown(f"#### Лучшие конфигурации (топ-{len(best)} из {len(cand)} допустимых)")
+        rename = {k: f"{k} — {FEATURE_META[k][0]} ({FEATURE_META[k][1]})" for k in FEATURES}
+        show_cols = ["Ранг", "Геометрия"] + [rename[k] for k in FEATURES] + ["Прогноз Y1, кВт·ч/м²"]
+        best_display = display_config_df(best.copy())
+        if "Ранг" not in best_display.columns:
+            best_display.insert(0, "Ранг", best["Ранг"].values)
+        best_display["Прогноз Y1, кВт·ч/м²"] = best["Прогноз Y1, кВт·ч/м²"].values
+        fmt = {
+            rename["X1"]: "{:.2f}",
+            rename["X2"]: "{:.1f}",
+            rename["X3"]: "{:.1f}",
+            rename["X4"]: "{:.2f}",
+            rename["X5"]: "{:.1f}",
+            rename["X7"]: "{:.2f}",
+            "Прогноз Y1, кВт·ч/м²": "{:.3f}",
+        }
+        existing_cols = [c for c in show_cols if c in best_display.columns]
+        st.dataframe(best_display[existing_cols].style.format(fmt), use_container_width=True, hide_index=True)
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Минимальный прогноз Y1", f"{cand['Прогноз Y1, кВт·ч/м²'].min():.3f} кВт·ч/м²")
+        m2.metric("Максимальный прогноз Y1", f"{cand['Прогноз Y1, кВт·ч/м²'].max():.3f} кВт·ч/м²")
+        m3.metric("Перебрано вариантов", f"{len(cand)}")
+        st.caption("Перебор полный по выбранной допустимой области (не эвристика). Минимум — по прогнозу модели внутри домена датасета.")
+
+        pick = st.selectbox("Выбрать вариант для действий", best["Ранг"].tolist(), format_func=lambda r: f"Ранг {int(r)}: {best.loc[best['Ранг']==r, 'Геометрия'].values[0]}, Y1={best.loc[best['Ранг']==r, 'Прогноз Y1, кВт·ч/м²'].values[0]:.3f}")
+        picked = best[best["Ранг"] == pick].iloc[0].to_dict()
+        a, b = st.columns(2)
+        with a:
+            if st.button("Добавить выбранный вариант в сравнение", use_container_width=True):
+                item = {k: picked[k] for k in ["Геометрия", "X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8"]}
+                item["Прогноз Y1"] = float(picked["Прогноз Y1, кВт·ч/м²"])
+                st.session_state.variants.append(item)
+                st.success("Вариант добавлен в сравнение.")
+        with b:
+            bld = {k: picked[k] for k in ["Геометрия", "X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8"]}
+            st.button("Открыть в предсказании", use_container_width=True, on_click=navigate_to_prediction, args=(bld,))
+        st.markdown('<div class="info-strip">Важно: найденный минимум относится к прогнозу модели в пределах 12 геометрий UCI. Group-split проверка показала, что на <b>новых</b> геометриях ошибка модели заметно выше; поэтому результат нельзя трактовать как глобальный оптимум для произвольного реального здания.</div>', unsafe_allow_html=True)
+
