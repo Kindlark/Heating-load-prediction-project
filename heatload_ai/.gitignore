@@ -1,0 +1,15 @@
+# Локальное виртуальное окружение (создаётся run_app.sh)
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Streamlit / IDE
+.streamlit/secrets.toml
+.idea/
+.vscode/
+.DS_Store
