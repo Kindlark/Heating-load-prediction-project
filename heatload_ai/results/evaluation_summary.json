@@ -1,0 +1,35 @@
+{
+  "rows": 768,
+  "geometries": 12,
+  "features": [
+    "X1",
+    "X2",
+    "X3",
+    "X4",
+    "X5",
+    "X6",
+    "X7",
+    "X8"
+  ],
+  "target": "Y1",
+  "seed": 42,
+  "lightgbm_best_params": {
+    "subsample": 1.0,
+    "num_leaves": 7,
+    "n_estimators": 900,
+    "learning_rate": 0.1,
+    "colsample_bytree": 0.85
+  },
+  "group_split": {
+    "train_geoms": 8,
+    "val_geoms": 2,
+    "test_geoms": 2
+  },
+  "group_split_note": "Сохранённый артефакт обучался на случайном 70% split и видел строки всех 12 геометрий, поэтому его оценка на удержанных геометриях была бы утечкой; для group-split используются только модели, переобученные без удержанных геометрий.",
+  "model_artifact": {
+    "path": "models/xgboost.json",
+    "best_iteration": "403",
+    "best_score_validation_rmse": "0.3779562584878421",
+    "n_trees": 404
+  }
+}

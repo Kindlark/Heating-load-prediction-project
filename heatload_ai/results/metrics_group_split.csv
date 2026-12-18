@@ -1,0 +1,6 @@
+scheme,split,model,n_train_geoms,n_test_geoms,R2,MAE,RMSE,MAPE_%
+group_by_geometry,test,Ridge (linear),8,2,0.9633,1.2198,1.5986,7.1488
+group_by_geometry,test,RandomForest,8,2,0.9283,2.1522,2.2346,11.601
+group_by_geometry,test,GradientBoosting,8,2,0.9235,2.1354,2.3072,10.7332
+group_by_geometry,test,LightGBM (tuned ref),8,2,0.0796,7.5328,8.0051,49.0395
+group_by_geometry,test,XGBoost (retrained ref),8,2,0.8948,2.6823,2.7065,15.7018

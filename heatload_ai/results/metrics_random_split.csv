@@ -1,0 +1,8 @@
+scheme,split,model,R2,MAE,RMSE,MAPE_%
+random_70_15_15,val,XGBoost (shipped artifact),0.9986,0.2832,0.378,1.1877
+random_70_15_15,test,XGBoost (shipped artifact),0.9985,0.2527,0.3837,1.1938
+random_70_15_15,test,Ridge (linear),0.917,2.1683,2.8509,10.9359
+random_70_15_15,test,RandomForest,0.9976,0.3185,0.4811,1.4146
+random_70_15_15,test,GradientBoosting,0.9973,0.3723,0.5181,1.8174
+random_70_15_15,test,LightGBM (tuned ref),0.9982,0.2931,0.4225,1.4656
+random_70_15_15,test,XGBoost (retrained ref),0.9983,0.2754,0.4043,1.3183
